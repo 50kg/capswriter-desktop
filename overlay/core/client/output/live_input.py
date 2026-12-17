@@ -109,7 +109,11 @@ class LiveInput:
             self.interrupt()
             return False
         if replace is not None and (delete or suffix):
-            if not await replace(delete, suffix, paste=paste):
+            outcome = await replace(delete, suffix, paste=paste)
+            if outcome is None:
+                # The target cannot show previews; stay armed for the final result.
+                return False
+            if not outcome:
                 self.interrupt()
                 return False
         else:

@@ -41,6 +41,7 @@ class ClientConfig:
     paste = True        # 是否以写入剪切板然后模拟 Ctrl-V 粘贴的方式输出结果
     restore_clip = True         # 模拟粘贴后是否恢复剪贴板
     paste_apps   = ['WeiXin.exe', 'Telegram.exe']  # 匹配时强制粘贴
+    unverified_paste_apps = ['Weixin.exe']  # 输入框无法被检测的程序：说完直接粘贴，结果同时留在剪贴板
 
     enter_apps = []  # (应用名, 延迟秒数) 输出完成后自动回车，如同花顺，输入股票名后，需要回车才能切换
 

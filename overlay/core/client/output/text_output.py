@@ -32,6 +32,10 @@ _SEMANTIC_UNIT_RE = re.compile(
 )
 
 
+# 输入框对 Windows 辅助功能接口不可见的程序（运行环境的个人配置里没有这一项时的默认值）
+_UNVERIFIED_PASTE_APPS = ('Weixin.exe',)
+
+
 def count_semantic_units(text: str) -> int:
     """计算语义字符数：中文字=1，英文单词=1，数字=1"""
     return len(_SEMANTIC_UNIT_RE.findall(text))
@@ -119,23 +123,35 @@ class TextOutput:
             logger.exception('无法保存识别结果到剪贴板')
             return False
 
-    async def replace_preview(self, delete, suffix, started_at, paste=None):
-        return await self._deliver(suffix, paste=paste, delete=delete, started_at=started_at)
+    async def replace_preview(self, delete, suffix, started_at, paste=None, final=False):
+        return await self._deliver(suffix, paste=paste, delete=delete, started_at=started_at, final=final)
 
-    async def _deliver(self, text, paste=None, delete=0, started_at=None):
+    def _unverifiable(self, snapshot):
+        """A listed program whose text box can be neither detected nor read back."""
+        try:
+            process_name = get_active_window_info().get('process_name', '')
+        except Exception:
+            return False
+        apps = getattr(Config, 'unverified_paste_apps', _UNVERIFIED_PASTE_APPS)
+        return self.target.unverifiable(snapshot, process_name, apps)
+
+    async def _deliver(self, text, paste=None, delete=0, started_at=None, final=True):
+        """True: text is in the target. False: it is not. None: preview skipped, final still due."""
         from core.client.ui import status_bridge
         before = await self.target.snapshot()
         attempts = 1
+        unverifiable = self._unverifiable(before)
         # Web-based windows answer with a bare page until their accessibility tree
         # exists; give them a moment before concluding there is no text box.
         for pause in (.25, .45):
-            if not self.target.uncertain(before):
+            if unverifiable or not self.target.uncertain(before):
                 break
             await asyncio.sleep(pause)
             before = await self.target.snapshot()
+            unverifiable = self._unverifiable(before)
             attempts += 1
         # An absent, read-only or unconfirmed target gets no keys at all.
-        if before.get('editable') is not True:
+        if not unverifiable and before.get('editable') is not True:
             self._explain('没有检测到可输入的文本框', before, attempts)
             return False
         if self.live.available and before.get('foreground') != self.live.user32.GetForegroundWindow():
@@ -144,6 +160,14 @@ class TextOutput:
         if started_at is not None and not self.live.permitted(started_at):
             self._explain('录音期间有按键、点击或切换窗口，已暂停自动输入', before, attempts)
             return False
+        if unverifiable:
+            # Nothing can be revised or confirmed here: one paste of the final result.
+            if not final:
+                return None
+            if delete:
+                self._explain('无法在检测不到输入框的程序里修订已输入的文字', before, attempts)
+                return False
+            return self._paste_unverified(text)
         paste = Config.paste if paste is None else paste
         if delete:
             controller = pynput_keyboard.Controller()
@@ -206,18 +230,7 @@ class TextOutput:
         # 复制结果
         pyclip.copy(text)
 
-        # 粘贴结果（使用 pynput 模拟 Ctrl+V）
-        controller = pynput_keyboard.Controller()
-        if platform.system() == 'Darwin':
-            # macOS: Command+V
-            with controller.pressed(pynput_keyboard.Key.cmd):
-                controller.tap('v')
-        else:
-            # Windows/Linux: Ctrl+V
-            with controller.pressed(pynput_keyboard.Key.ctrl):
-                controller.tap('v')
-
-        logger.debug("已发送粘贴命令 (Ctrl+V)")
+        self._send_paste()
 
         # 还原剪贴板
         delivered = await self._confirm(before, text)
@@ -231,6 +244,38 @@ class TextOutput:
                 pyclip.copy(temp)
             logger.debug("剪贴板已恢复")
         return delivered
+
+    @staticmethod
+    def _send_paste() -> None:
+        """粘贴结果（使用 pynput 模拟 Ctrl+V）"""
+        controller = pynput_keyboard.Controller()
+        if platform.system() == 'Darwin':
+            # macOS: Command+V
+            with controller.pressed(pynput_keyboard.Key.cmd):
+                controller.tap('v')
+        else:
+            # Windows/Linux: Ctrl+V
+            with controller.pressed(pynput_keyboard.Key.ctrl):
+                controller.tap('v')
+        logger.debug("已发送粘贴命令 (Ctrl+V)")
+
+    def _paste_unverified(self, text: str) -> bool:
+        """
+        向检测不到输入框的程序粘贴最终结果
+
+        无法确认文字是否进入输入框，所以结果留在剪贴板：
+        万一焦点不在输入框，用户仍可自己 Ctrl+V。
+        """
+        from core.client.ui import status_bridge
+        try:
+            pyclip.copy(text)
+        except Exception:
+            logger.exception('无法把识别结果放进剪贴板，未发送粘贴')
+            return False
+        self._send_paste()
+        status_bridge.output_destination('input')
+        logger.info('目标程序的输入框无法检测，已直接粘贴；结果同时保留在剪贴板。')
+        return True
 
     def _type_text(self, text: str) -> None:
         """

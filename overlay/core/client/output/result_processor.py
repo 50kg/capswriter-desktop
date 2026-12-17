@@ -294,7 +294,7 @@ class ResultProcessor:
                 delivered = await self.output.live.update(text, message.time_start,
                     self.output.output, self._erase_preview, final=True, paste=paste,
                     replace=lambda delete, suffix, paste=None: self.output.replace_preview(
-                        delete, suffix, message.time_start, paste=paste))
+                        delete, suffix, message.time_start, paste=paste, final=True))
                 if not delivered:
                     self.output.copy_fallback(text)
             elif not self.output.live.available or self.output.live.started_at is None:

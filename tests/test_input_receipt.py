@@ -29,4 +29,29 @@ class ReceiptTests(unittest.TestCase):
                          dict(controlType='ControlType.Edit',editable=True)]:
             with self.subTest(snapshot=snapshot):self.assertFalse(uncertain(snapshot))
 
+    def test_listed_program_with_invisible_text_box_is_pasted_unverified(self):
+        # 微信 4 不向辅助功能接口暴露任何控件：只答得出窗口，或有光标但读不回内容
+        unverifiable=module.InputTarget.unverifiable
+        apps=['Weixin.exe']
+        for snapshot in [{},dict(controlType='ControlType.Window',editable=False,readable=False),
+                         dict(controlType='ControlType.Pane',editable=False,readable=False),
+                         dict(controlType='ControlType.Window',editable=True,readable=False)]:
+            with self.subTest(snapshot=snapshot):
+                self.assertTrue(unverifiable(snapshot,'weixin.exe',apps))
+                self.assertTrue(unverifiable(snapshot,'Weixin.exe',apps))
+
+    def test_other_programs_and_inspectable_targets_keep_the_strict_rule(self):
+        unverifiable=module.InputTarget.unverifiable
+        apps=['Weixin.exe']
+        window=dict(controlType='ControlType.Window',editable=False,readable=False)
+        self.assertFalse(unverifiable(window,'notepad.exe',apps))
+        self.assertFalse(unverifiable(window,'',apps))
+        self.assertFalse(unverifiable(window,'Weixin.exe',[]))
+        # 能读回内容的输入框走正常的确认流程；明确不是文本框的控件不粘贴
+        for snapshot in [dict(controlType='ControlType.Edit',editable=True,readable=True),
+                         dict(controlType='ControlType.Button',editable=False,readable=False),
+                         dict(controlType='ControlType.MenuItem',editable=False,readable=False)]:
+            with self.subTest(snapshot=snapshot):
+                self.assertFalse(unverifiable(snapshot,'Weixin.exe',apps))
+
 if __name__=='__main__':unittest.main()

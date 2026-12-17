@@ -46,6 +46,21 @@ class InputTarget:
                         'ControlType.Window', 'ControlType.Group')
 
     @staticmethod
+    def unverifiable(snapshot, process_name, apps):
+        """True for a listed program whose text box accessibility cannot see.
+
+        Such a program (WeChat 4 draws its own controls and exposes none of
+        them) answers with a bare window, or at best a caret nobody can read
+        back, so its text box can be neither found nor confirmed. A specific
+        non-text answer such as a button or menu item is still respected.
+        """
+        if snapshot.get('readable') or not process_name:
+            return False
+        if not any(app.lower() == process_name.lower() for app in apps):
+            return False
+        return snapshot.get('editable') is True or InputTarget.uncertain(snapshot)
+
+    @staticmethod
     def confirmed(before, after):
         return bool(before.get('readable') and after.get('readable')
             and before.get('foreground') == after.get('foreground')
