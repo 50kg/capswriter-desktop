@@ -24,12 +24,14 @@ class InputTargetProbe {
         bool caret=GetGUIThreadInfo(thread,ref gui)&&gui.caret!=IntPtr.Zero&&GetAncestor(gui.caret,2)==foreground;
         result["nativeCaret"]=caret;
         result["nativeFocus"]=gui.focus.ToInt64();
+        // Web content hosts (WebView2/Chromium) own the focused child window in a helper process.
+        uint focusProcess=0;if(gui.focus!=IntPtr.Zero&&GetAncestor(gui.focus,2)==foreground)GetWindowThreadProcessId(gui.focus,out focusProcess);
         try {
             var element=AutomationElement.FocusedElement;
             if(element!=null){
                 var current=element.Current;
                 result["controlType"]=current.ControlType.ProgrammaticName;
-                if(current.ProcessId!=(int)process){result["editable"]=false;}
+                if(current.ProcessId!=(int)process&&(focusProcess==0||current.ProcessId!=(int)focusProcess)){result["editable"]=false;}
                 else{
                     int[] id=element.GetRuntimeId();result["identity"]=String.Join(".",id);
                     bool? editable=null;string text=null;object pattern;

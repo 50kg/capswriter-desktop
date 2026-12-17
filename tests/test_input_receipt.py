@@ -17,4 +17,16 @@ class ReceiptTests(unittest.TestCase):
             with self.subTest(patch=patch):
                 self.assertFalse(module.InputTarget.confirmed(self.before,dict(self.after,**patch)))
 
+    def test_only_generic_containers_are_asked_again(self):
+        # 网页内核窗口的无障碍树未建好时只会答出页面或面板，值得稍后再问
+        uncertain=module.InputTarget.uncertain
+        for snapshot in [{},dict(controlType='ControlType.Document',editable=None),
+                         dict(controlType='ControlType.Pane',editable=False)]:
+            with self.subTest(snapshot=snapshot):self.assertTrue(uncertain(snapshot))
+        for snapshot in [dict(controlType='ControlType.MenuItem',editable=False),
+                         dict(controlType='ControlType.Button',editable=False),
+                         dict(controlType='ControlType.Document',editable=True),
+                         dict(controlType='ControlType.Edit',editable=True)]:
+            with self.subTest(snapshot=snapshot):self.assertFalse(uncertain(snapshot))
+
 if __name__=='__main__':unittest.main()

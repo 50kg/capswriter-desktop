@@ -72,5 +72,33 @@ class HoldTests(unittest.TestCase):
         gate.key_down('alt_l',self.task);self.clock.advance(1)
         self.assertEqual(self.task.starts,0);gate.close();self.assertFalse(gate.down)
 
+    def test_release_lost_on_lock_screen_does_not_block_later_holds(self):
+        # Win+L：Win 和 L 的松开发生在安全桌面上，钩子收不到
+        for held in (False,True):
+            with self.subTest(held=held):
+                task=Task()
+                gate=module.HoldGate(timer_factory=self.clock.factory,
+                    is_down=lambda name:held if name.startswith('vk:') else None)
+                gate.key_down('vk:91');gate.key_down('vk:76')
+                gate.key_down('ctrl_l',task);self.clock.advance(.31)
+                self.assertEqual(task.starts,0 if held else 1)
+                gate.key_up('ctrl_l');self.assertEqual(task.finishes,0 if held else 1)
+
+    def test_unknown_key_state_is_never_dropped(self):
+        gate=module.HoldGate(timer_factory=self.clock.factory)
+        gate.key_down('f9');gate.key_down('ctrl_l',self.task);self.clock.advance(1)
+        self.assertEqual(self.task.starts,0);self.assertIn('f9',gate.down)
+
+    def test_reset_clears_stale_keys_without_restoring_modifiers(self):
+        cancelled=[];released=[]
+        gate=module.HoldGate(timer_factory=self.clock.factory,on_cancel=cancelled.append,on_release=released.append)
+        gate.key_down('ctrl_l',self.task);self.clock.advance(.31);self.assertTrue(self.task.is_recording)
+        gate.key_down('vk:91');self.assertEqual(cancelled,['ctrl_l'])
+        gate.reset()
+        self.assertFalse(gate.down);self.assertFalse(gate.pending)
+        self.assertEqual(cancelled,['ctrl_l']);self.assertEqual(released,['ctrl_l'])
+        gate.key_down('ctrl_l',self.task);self.clock.advance(.31);self.assertEqual(self.task.starts,2)
+        gate.key_up('ctrl_l');self.assertEqual(self.task.finishes,1)
+
 if __name__=='__main__':
     unittest.main()
