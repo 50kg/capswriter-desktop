@@ -9,6 +9,8 @@
 4. hold_mode 和 click_mode 支持
 """
 from __future__ import annotations
+import ctypes
+import threading
 import time
 from concurrent.futures import ThreadPoolExecutor
 from typing import TYPE_CHECKING, Dict, List, Optional
@@ -73,10 +75,15 @@ class ShortcutManager:
 
         # 初始化快捷键任务
         self._neutralized_modifiers = set()
+        # Alt keys that started dictation and still need a disguised release.
+        self._mask_on_release = set()
+        self._session_stop = threading.Event()
+        self._session_thread = None
         self._hold_gate = HoldGate(delay=.3, can_start=lambda: not self.state.recording,
                                    on_activate=self._on_hold_activate,
                                    on_cancel=self._restore_hold_modifier,
-                                   on_release=self._release_hold_modifier)
+                                   on_release=self._release_hold_modifier,
+                                   is_down=self._physically_down)
         self._init_tasks()
 
     @property
@@ -100,10 +107,39 @@ class ShortcutManager:
 
     # ========== 监听器创建 ==========
 
+    # A solitary Alt press-and-release activates the window menu (Electron, Chrome,
+    # classic menu bars) and takes keyboard focus away from the text box. An
+    # unassigned key sent while Alt is still down makes the press non-solitary.
+    _MENU_KEYS = ('alt_l', 'alt_gr')
+    _MASK_VK = 0xE8
+
+    def _send_menu_mask(self):
+        self._emulator._keyboard_controller.tap(keyboard.KeyCode.from_vk(self._MASK_VK))
+
+    def _release_menu_key(self, name):
+        """Replace a physical Alt release by mask + injected release. True if done."""
+        try:
+            self._send_menu_mask()
+            self._emulator._keyboard_controller.release(KeyMapper.name_to_key(name))
+            return True
+        except Exception:
+            # Leave the physical release untouched; a listener must never fail here.
+            return False
+
+    @staticmethod
+    def _physically_down(name):
+        """System key state for keys that are not shortcuts; None when unknown."""
+        if not name.startswith('vk:'):
+            return None
+        return bool(ctypes.windll.user32.GetAsyncKeyState(int(name[3:])) & 0x8000)
+
     def _on_hold_activate(self, name):
         # All pass-through modifiers keep their normal behavior. During dictation,
         # neutralize held modifiers so generated edits remain plain text edits.
         if name in ('ctrl_l', 'ctrl_r', 'shift_l', 'shift_r', 'alt_l', 'alt_gr'):
+            if name in self._MENU_KEYS:
+                self._mask_on_release.add(name)
+                self._send_menu_mask()
             self._emulator._keyboard_controller.release(KeyMapper.name_to_key(name))
             self._neutralized_modifiers.add(name)
 
@@ -142,6 +178,11 @@ class ShortcutManager:
             event_name = key_name if task else 'vk:' + str(data.vkCode)
             self._hold_events.submit(self._handle_hold_event, event_name,
                                      msg in KEY_DOWN_MESSAGES, task if hold else None)
+            # Dictation was started by this Alt key: its release must not open a menu.
+            if msg in KEY_UP_MESSAGES and key_name in self._mask_on_release:
+                self._mask_on_release.discard(key_name)
+                if self._release_menu_key(key_name) and self.keyboard_listener:
+                    self.keyboard_listener.suppress_event()
             if task is None:
                 return True
             if not hold:
@@ -288,8 +329,80 @@ class ShortcutManager:
 
     # ========== 公共接口 ==========
 
+    # ========== 锁屏 / 安全桌面恢复 ==========
+
+    @staticmethod
+    def _input_desktop_active() -> bool:
+        """锁屏、UAC、Ctrl+Alt+Del 期间键盘属于安全桌面，此时返回 False"""
+        user32 = ctypes.WinDLL('user32')
+        user32.OpenInputDesktop.restype = ctypes.c_void_p
+        handle = user32.OpenInputDesktop(0, False, 0x0001)  # DESKTOP_READOBJECTS
+        if not handle:
+            return False
+        try:
+            name = ctypes.create_unicode_buffer(64)
+            needed = ctypes.c_ulong(0)
+            if not user32.GetUserObjectInformationW(ctypes.c_void_p(handle), 2, name,
+                                                    ctypes.sizeof(name), ctypes.byref(needed)):
+                return True
+            return name.value.lower() == 'default'
+        finally:
+            user32.CloseDesktop(ctypes.c_void_p(handle))
+
+    def _watch_session(self) -> None:
+        """解锁（或安全桌面关闭）后恢复按键监听，无需手动重启输入端"""
+        away = 0
+        reported = False
+        while not self._session_stop.wait(1.0):
+            try:
+                if not self._input_desktop_active():
+                    away += 1
+                    continue
+                # 连续两次以上确认离开过，排除偶发的读取失败
+                if away >= 2:
+                    self._recover_after_secure_desktop()
+                away = 0
+            except Exception:
+                away = 0
+                if not reported:
+                    reported = True
+                    logger.exception("锁屏恢复检查出错")
+
+    def _recover_after_secure_desktop(self) -> None:
+        logger.info("检测到解锁或安全桌面返回：重置按键状态并重装按键监听")
+        # 在安全桌面上松开的按键没有被监听到，残留状态会让之后的长按全部失效
+        self._hold_gate.reset()
+        self._mask_on_release.clear()
+        self._neutralized_modifiers.clear()
+        for attr in ('keyboard_listener', 'mouse_listener'):
+            listener = getattr(self, attr)
+            setattr(self, attr, None)
+            if listener:
+                try:
+                    listener.stop()
+                    listener.join(1.0)
+                except Exception:
+                    pass
+        if not self._session_stop.is_set():
+            self._start_listeners()
+
     def start(self) -> None:
         """启动所有监听器"""
+        self._start_listeners()
+
+        if self._session_thread is None:
+            self._session_thread = threading.Thread(
+                target=self._watch_session, name='VoiceSessionWatch', daemon=True)
+            self._session_thread.start()
+
+        # 打印所有启用的快捷键
+        for shortcut in self.shortcuts:
+            if shortcut.enabled:
+                mode = "长按" if shortcut.hold_mode else "单击"
+                toggle = "可恢复" if shortcut.is_toggle_key() else "普通键"
+                logger.info(f"  [{shortcut.key}] {mode}模式, 阻塞:{shortcut.suppress}, {toggle}")
+
+    def _start_listeners(self) -> None:
         has_keyboard = any(s.type == 'keyboard' for s in self.shortcuts if s.enabled)
         has_mouse = any(s.type == 'mouse' or s.hold_mode for s in self.shortcuts if s.enabled)
 
@@ -313,15 +426,9 @@ class ShortcutManager:
                 self.mouse_listener.start()
                 logger.info("鼠标监听器已启动")
 
-        # 打印所有启用的快捷键
-        for shortcut in self.shortcuts:
-            if shortcut.enabled:
-                mode = "长按" if shortcut.hold_mode else "单击"
-                toggle = "可恢复" if shortcut.is_toggle_key() else "普通键"
-                logger.info(f"  [{shortcut.key}] {mode}模式, 阻塞:{shortcut.suppress}, {toggle}")
-
     def stop(self) -> None:
         """停止所有监听器和清理资源"""
+        self._session_stop.set()
         self._hold_events.submit(self._hold_gate.close)
         if self.keyboard_listener:
             try:

@@ -125,12 +125,24 @@ class TextOutput:
     async def _deliver(self, text, paste=None, delete=0, started_at=None):
         from core.client.ui import status_bridge
         before = await self.target.snapshot()
+        attempts = 1
+        # Web-based windows answer with a bare page until their accessibility tree
+        # exists; give them a moment before concluding there is no text box.
+        for pause in (.25, .45):
+            if not self.target.uncertain(before):
+                break
+            await asyncio.sleep(pause)
+            before = await self.target.snapshot()
+            attempts += 1
         # An absent, read-only or unconfirmed target gets no keys at all.
         if before.get('editable') is not True:
+            self._explain('没有检测到可输入的文本框', before, attempts)
             return False
         if self.live.available and before.get('foreground') != self.live.user32.GetForegroundWindow():
+            self._explain('检测期间前台窗口发生变化', before, attempts)
             return False
         if started_at is not None and not self.live.permitted(started_at):
+            self._explain('录音期间有按键、点击或切换窗口，已暂停自动输入', before, attempts)
             return False
         paste = Config.paste if paste is None else paste
         if delete:
@@ -145,10 +157,24 @@ class TextOutput:
             delivered = await self._confirm(before, text)
         if delivered:
             status_bridge.output_destination('input')
+        else:
+            self._explain('已发送输入，但没能确认文字出现在文本框', before, attempts)
         return delivered
 
+    @staticmethod
+    def _explain(reason, snapshot, attempts=1):
+        """Record why text was not typed. Only the kind of target, never its content."""
+        try:
+            process_name = get_active_window_info().get('process_name', '')
+        except Exception:
+            process_name = ''
+        logger.info('未自动输入：%s（程序=%s 控件=%s 可编辑=%s 可读=%s 检测次数=%d）',
+                    reason, process_name or '未知',
+                    (snapshot.get('controlType') or '无').replace('ControlType.', ''),
+                    snapshot.get('editable'), snapshot.get('readable'), attempts)
+
     async def _confirm(self, before, expected):
-        for pause in (.08, .12):
+        for pause in (.08, .12, .3):
             await asyncio.sleep(pause)
             after = await self.target.snapshot(expected)
             if self.target.confirmed(before, after):

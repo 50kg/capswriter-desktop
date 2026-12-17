@@ -9,6 +9,8 @@ try {
     New-Item -ItemType Directory -Path $logDir,$tempDir,(Join-Path $root '验证') -Force | Out-Null
     Remove-Item -LiteralPath (Join-Path $root '临时文件\停止请求.flag') -ErrorAction SilentlyContinue
     & (Join-Path $PSScriptRoot 'start-status.ps1')
+    try { & (Join-Path $PSScriptRoot 'sync-overlay.ps1') | Out-Null }
+    catch { ('源码与运行环境对齐未完成：' + $_.Exception.Message) | Add-Content -LiteralPath (Join-Path $logDir 'launcher-errors.log') -Encoding UTF8 }
     $env:TEMP = $tempDir
     $env:TMP = $tempDir
     $env:OMP_NUM_THREADS = '4'

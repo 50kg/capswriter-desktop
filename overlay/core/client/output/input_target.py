@@ -4,6 +4,7 @@ import ctypes
 import json
 from pathlib import Path
 import subprocess
+import threading
 
 class InputTarget:
     def __init__(self):
@@ -20,6 +21,29 @@ class InputTarget:
 
     async def snapshot(self, expected=''):
         return await asyncio.to_thread(self._snapshot, expected)
+
+    def warm(self):
+        """Query the focused element once in the background, discarding the answer.
+
+        Web-based windows (Electron, Chromium, WebView2) only build their
+        accessibility tree after a first query, so that first answer is a bare
+        page instead of the text box. Asking while the user is still speaking
+        leaves the real check with a ready tree.
+        """
+        try:
+            threading.Thread(target=self._snapshot, args=('',), daemon=True,
+                             name='InputTargetWarm').start()
+        except Exception:
+            pass
+
+    @staticmethod
+    def uncertain(snapshot):
+        """True when the answer may simply be an unbuilt tree, worth asking again."""
+        if snapshot.get('editable') is True:
+            return False
+        kind = snapshot.get('controlType') or ''
+        return kind in ('', 'ControlType.Document', 'ControlType.Pane', 'ControlType.Custom',
+                        'ControlType.Window', 'ControlType.Group')
 
     @staticmethod
     def confirmed(before, after):

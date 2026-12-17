@@ -72,6 +72,13 @@ class ShortcutTask:
             self._recorder_class = AudioRecorder
         return self._recorder_class(self.app)
 
+    def _warm_input_target(self) -> None:
+        """提前让目标窗口准备好输入框信息，识别结果到达时即可直接输入"""
+        try:
+            self.app.output.target.warm()
+        except Exception:
+            pass
+
     def launch(self) -> None:
         """启动录音任务"""
         logger.info(f"[{self.shortcut.key}] 触发：开始录音")
@@ -90,6 +97,7 @@ class ShortcutTask:
         self.state.start_recording(self.recording_start_time)
         status_bridge.begin(self.recording_start_time)
         self.app.output.live.begin(self.recording_start_time)
+        self._warm_input_target()
 
         # 打印动画：正在录音
         self._status.start()
@@ -118,6 +126,7 @@ class ShortcutTask:
         """完成录音任务"""
         logger.info(f"[{self.shortcut.key}] 释放：完成录音")
         status_bridge.finish()
+        self._warm_input_target()
 
         self.is_recording = False
         self.state.stop_recording()

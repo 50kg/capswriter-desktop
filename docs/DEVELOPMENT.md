@@ -6,7 +6,19 @@
 
 `tools/VoiceStatus.cs` 提供唯一托盘与非激活状态胶囊；`VoiceSettings.cs` 提供统一设置；`InputTargetProbe.cs` 通过 Windows UI Automation 只读获取输入目标证据。Python 输出层负责确认输入并在必要时只复制完整结果。
 
-`hold_gate.py` 为独立单键统一提供 0.3 秒判定。Windows 按键钩子将事件交给顺序工作队列，避免在钩子内等待录音锁或模拟按键。
+`hold_gate.py` 为独立单键统一提供 0.3 秒判定。Windows 按键钩子将事件交给顺序工作队列，避免在钩子内等待录音锁。唯一在钩子内直接模拟按键的地方是 Alt 说话键的松开：此时把物理松开替换为“空键 0xE8 + 模拟松开”，让窗口看不到单独的 Alt 按下再松开，从而不激活菜单；模拟失败时放行原始松开。
+
+锁屏、UAC 和 Ctrl+Alt+Del 会在按键松开前切到安全桌面，钩子收不到松开事件。`hold_gate.py` 在每次按下时用系统按键状态剔除这类残留键；`shortcut_manager.py` 每秒检查输入桌面，确认离开过并返回后重置按键状态、重装键盘和鼠标监听。
+
+## 只维护一套代码：源码目录即运行目录
+
+仓库根目录可以直接作为日常运行目录（`scripts\Install.ps1` 不带 `-InstallDirectory` 时就地安装）。此时 `CapsWriter\`、`部署记录\`、`临时文件\`、`验证\`、个人设置和编译出的 exe 都已被 `.gitignore` 排除，录音、日志和热词不会进入提交。
+
+同一份客户端代码会出现在两处：仓库跟踪的 `overlay\core\` 和实际运行的 `CapsWriter\CapsWriter-Offline\core\`。`tools\sync-overlay.ps1` 在每次启动（`start.ps1`）和重启输入端（`restart-client.ps1`）前把两边对齐：内容不同的文件，以修改时间较新的一份覆盖另一份，并记入 `部署记录\overlay-sync.log`。因此改哪一边都可以，改完从托盘“重启输入端”即可生效，随后 `git status` 看到的就是这次改动。
+
+`config_client.py`、`config_server.py` 不参与对齐：`overlay\` 里是公开默认值，运行环境里是个人设置。`tools\`、`scripts\`、`tests\`、`docs\` 只有一份，直接修改。
+
+日常流程：修改 → 托盘重启输入端 → `python -X utf8 -m unittest discover -s tests` → 提交并推送。
 
 ## 构建
 
