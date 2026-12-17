@@ -8,7 +8,11 @@ $source = Join-Path $root 'overlay\core'
 $runtime = Join-Path $root 'CapsWriter\CapsWriter-Offline\core'
 if (-not (Test-Path -LiteralPath $source) -or -not (Test-Path -LiteralPath $runtime)) { return }
 $log = Join-Path $root '部署记录\overlay-sync.log'
-function Get-Digest([string]$path) { (Get-FileHash -LiteralPath $path -Algorithm SHA256).Hash }
+# 只用 .NET 和基础命令：从 PowerShell 7 环境间接调用 Windows PowerShell 时，Utility 模块里的命令可能加载不了。
+function Get-Digest([string]$path) {
+    $sha = [Security.Cryptography.SHA256]::Create()
+    try { [BitConverter]::ToString($sha.ComputeHash([IO.File]::ReadAllBytes($path))) } finally { $sha.Dispose() }
+}
 foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Filter '*.py') {
     $relative = $file.FullName.Substring($source.Length).TrimStart('\')
     $target = Join-Path $runtime $relative
@@ -21,11 +25,11 @@ foreach ($file in Get-ChildItem -LiteralPath $source -Recurse -File -Filter '*.p
     } else {
         $from = $file.FullName; $to = $target; $direction = 'overlay -> runtime'
     }
-    if ($Preview) { Write-Output ($direction + '  ' + $relative); continue }
+    if ($Preview) { $direction + '  ' + $relative; continue }
     New-Item -ItemType Directory -Path (Split-Path -Parent $to) -Force | Out-Null
     Copy-Item -LiteralPath $from -Destination $to -Force
     if (Test-Path -LiteralPath (Split-Path -Parent $log)) {
-        ((Get-Date -Format 'yyyy-MM-dd HH:mm:ss') + '  ' + $direction + '  ' + $relative) | Add-Content -LiteralPath $log -Encoding UTF8
+        ([DateTime]::Now.ToString('yyyy-MM-dd HH:mm:ss') + '  ' + $direction + '  ' + $relative) | Add-Content -LiteralPath $log -Encoding UTF8
     }
-    Write-Output ($direction + '  ' + $relative)
+    $direction + '  ' + $relative
 }
